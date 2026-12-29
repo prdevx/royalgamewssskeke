@@ -1,0 +1,153 @@
+
+name: Build Royal Mobile APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Скачать репозиторий
+        uses: actions/checkout@v4
+
+      - name: Найти ZIP-архив
+        shell: bash
+        run: |
+          set -e
+          ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" | head -n 1)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: ZIP архив не найден!"
+            exit 1
+          fi
+
+          echo "ZIP_FILE=$ZIP_FILE" >> "$GITHUB_ENV"
+          echo "Найден архив: $ZIP_FILE"
+
+      - name: Распаковать проект
+        shell: bash
+        run: |
+          set -e
+          mkdir -p workdir
+          unzip -q "$ZIP_FILE" -d workdir
+
+          GRADLEW=$(find workdir -maxdepth 8 -type f -name gradlew | head -n 1)
+
+          if [ -z "$GRADLEW" ]; then
+            echo "ERROR: gradlew не найден!"
+            find workdir -maxdepth 4 -type f | head -n 100
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$GRADLEW")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Проект найден: $PROJECT_DIR"
+
+      - name: Установить Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Установить Android SDK Command-line Tools
+        shell: bash
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
+          ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+        run: |
+          set -e
+
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+
+          curl -fsSL \
+            https://dl.google.com/android/repository/commandlinetools-linux-12266719_latest.zip \
+            -o /tmp/cmdtools.zip
+
+          mkdir -p /tmp/cmdtools
+          unzip -q /tmp/cmdtools.zip -d /tmp/cmdtools
+
+          rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+          mv /tmp/cmdtools/cmdline-tools \
+            "$ANDROID_HOME/cmdline-tools/latest"
+
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Установить Android SDK, NDK и CMake
+        shell: bash
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
+          ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+        run: |
+          set -e
+
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          yes | "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            --licenses || true
+
+          "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            "platform-tools" \
+            "platforms;android-36" \
+            "ndk;26.2.11394342" \
+            "cmake;3.22.1"
+
+      - name: Проверить проект
+        shell: bash
+        run: |
+          set -e
+          cd "$PROJECT_DIR"
+
+          echo "Содержимое проекта:"
+          ls -la
+
+          if [ ! -f gradlew ]; then
+            echo "ERROR: Gradle Wrapper отсутствует!"
+            exit 1
+          fi
+
+      - name: Собрать Debug APK
+        shell: bash
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
+          ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+        run: |
+          set -e
+          cd "$PROJECT_DIR"
+
+          chmod +x gradlew
+
+          ./gradlew assembleDebug \
+            --no-daemon \
+            --stacktrace
+
+      - name: Найти APK
+        shell: bash
+        run: |
+          set -e
+          mkdir -p artifacts
+
+          find "$PROJECT_DIR" \
+            -type f \
+            -path "*/build/outputs/apk/debug/*.apk" \
+            -exec cp {} artifacts/ \;
+
+          if [ -z "$(ls -A artifacts)" ]; then
+            echo "ERROR: APK не найден!"
+            exit 1
+          fi
+
+          ls -lh artifacts/
+
+      - name: Загрузить APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RoyalMobile-Debug-APK
+          path: artifacts/*.apk
+          if-no-files-found: error
+          retention-days: 14
